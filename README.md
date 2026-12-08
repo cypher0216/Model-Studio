@@ -1,6 +1,6 @@
 # Model Studio
 
-### A 3D Model Viewer which can show different types of 3D model. This project is mainly created by Deepseek v4.1 flash.
+### A 3D Model Viewer which can show different types of 3D model with only single HTML file. This project is mainly created by Deepseek v4.1 flash.
 
 ## I Say
 ### I was planning to create a table to showcase these, but I haven't conducted much testing on this project and can't guarantee its feasibility. Therefore, I will use a large amount of text to describe it directly
