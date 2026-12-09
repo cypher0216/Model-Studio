@@ -470,6 +470,24 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         scene.background = new THREE.Color(0x0a0c11);
 
         let envRT = null;
+        /* fix161: 卡通着色只会挂在「带 toon 数据」的材质上（PMX 的 toonMap / VRM 的 MToon）。
+           GLB / STL / PLY 这类纯 PBR 材质没有卡通钩子，完全靠 scene.environment 提供环境光；
+           而 fix159/160 把 scene.environmentIntensity 默认置 0 之后，这些格式会整体变暗、
+           金属直接变黑（PMX / VRM 走卡通着色，所以看不出问题）。
+           这里给「没挂卡通钩子」的材质单独指定材质级 envMap（material.envMap 走
+           envMapIntensity，不受 scene.environmentIntensity 影响），
+           让它们保持原来的 0.55 环境亮度，同时 PMX / VRM 的环境反射仍然默认 0。 */
+        const __pbrEnvMats = new Set();
+        function __applyPbrEnv(m) {
+            if (!m || !scene.environment) return;
+            if (m.envMap && m.envMap !== scene.environment) return; // 模型自带环境贴图，保持原样
+            try {
+                m.envMap = scene.environment;
+                m.envMapIntensity = 0.55;
+                __pbrEnvMats.add(m);
+                m.needsUpdate = true;
+            } catch (e) { /* ignore */ }
+        }
         // 环境贴图是 PMREM 生成的 render target 纹理（只存在于显存，没有 CPU 侧像素）。
         // WebGL 上下文丢失后，它是唯一无法被 three 自动重建的资源：
         // 不重建的话，靠环境反射上亮度的材质（金属 / 高光 / 粗面高光）会突然变暗 ——
@@ -485,6 +503,10 @@ https://github.com/nodeca/pako/blob/main/LICENSE
                 scene.environment = envRT.texture;
                 scene.environmentIntensity = keepI;
                 pmrem.dispose();
+                // fix161: 环境贴图重建后，材质级 envMap 指向的是旧纹理，必须跟着换
+                __pbrEnvMats.forEach((m) => {
+                    try { m.envMap = scene.environment; m.needsUpdate = true; } catch (e3) { /* ignore */ }
+                });
             } catch (e) {
                 console.warn('环境贴图生成失败（不影响使用）', e);
             }
@@ -670,6 +692,9 @@ https://github.com/nodeca/pako/blob/main/LICENSE
             const raw = String(m.name || (m.userData && (m.userData.__srcName || m.userData.__origName)) || '').trim();
             if (!raw) return false;
             const stem = raw.replace( /[\s_\-.\/#]?\d+$/, '' ).trim() || raw;
+            // fix161: 「头发 / 頭髮 / 髪 / hair」里含「头 / 髪」，会被上面那条「中文字符子串」规则
+            // 误判成脸 —— 结果整块头发被面部平光压成一片死色。这里先排除掉毛发类名字。
+            if (/(发|髮|髪|hair)/i.test(raw)) return false;
             return __PMX_FACE_NAME_RE.test(raw) || __PMX_FACE_NAME_RE.test(stem) ||
                    __PMX_FACE_TOKEN_RE.test(raw) || __PMX_FACE_TOKEN_RE.test(stem) ||
                    /(面|顔|颜|齿|歯|口内|舌|睫|二重|眉|目白|高光|目光|面影)/.test(raw);
@@ -843,7 +868,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
                 /* fix151: 回到着色器实现（放弃 fix150 的 emissive 拆分）。
                    这里只负责把「面部参数」同步给着色器；具体平光算法在 nteToonShade 里。
                    如果 fix150 改过 color / emissiveMap，先还原，避免叠乘。 */
-                const isFace = (__PMX_HSR.faceOn !== false) && __pmxIsFaceMat(m);
+                const isFace = (__PMX_HSR.faceOn !== false) && __pmxIsFaceMat(m) && !!(p || (m.userData && m.userData.__mtoon));
                 if (u && u.uNteFaceOn) {
                     u.uNteFaceOn.value = isFace ? 1 : 0;
                     if (u.uNteFaceFloor) u.uNteFaceFloor.value = __PMX_HSR.faceFloor;
@@ -6498,7 +6523,7 @@ function buildBonePane() {
             /* fix136: ILM Mask 存在时切到崩铁光照 */
             /* fix148: 面部 —— 用平光 ramp 替掉自身 toon/HSR ramp，并强制不进入 ILM 分支，
                这样它走的是和身体完全相同的普通分支 baseColor*(ambient + sunI*ramp)。 */
-            const __isFaceMat = (__PMX_HSR.faceOn !== false) && __pmxIsFaceMat(material);
+            const __isFaceMat = (__PMX_HSR.faceOn !== false) && __pmxIsFaceMat(material) && !!(pmxU || mtoonU);
             if (__isFaceMat) uniforms.uNteRamp.value = __nteFaceRampTexture();
             if (pmxU && pmxU.ilmTex && __PMX_HSR.on !== false && !__isFaceMat) {
                 uniforms.uNteIlm.value = pmxU.ilmTex;
@@ -6782,6 +6807,13 @@ function buildBonePane() {
                         m.defines = Object.assign({}, m.defines || {}, { NTE_TOON: '' });
                         m.customProgramCacheKey = () => 'nte_toon_' + (m.userData.__nteHair ? 'hair' : 'body') + (m.normalMap ? '_nm' : '') + (m.userData && m.userData.__pmx && m.userData.__pmx.ilmTex && __PMX_HSR.on !== false ? '_ilm' : '');
                     }
+                    // fix161: 重新打开卡通着色时，把「标准光照保底」加的材质级 envMap 撤掉，
+                    // 否则 PMX / VRM 会多出一层环境反射（它们的环境反射默认必须是 0）
+                    if (__pbrEnvMats.has(m)) {
+                        try { m.envMap = null; m.envMapIntensity = 1; } catch (e2) { /* ignore */ }
+                        __pbrEnvMats.delete(m);
+                        m.needsUpdate = true;
+                    }
                 } else {
                     if (m.defines && 'NTE_TOON' in m.defines) {
                         const d = Object.assign({}, m.defines);
@@ -6790,6 +6822,8 @@ function buildBonePane() {
                     }
                     // 程序缓存键也跟着换，强制用「标准光照」版本重新编译（否则可能复用卡通着色程序）
                     m.customProgramCacheKey = () => 'standard_lighting';
+                    // fix161: 关掉卡通着色后，纯 PBR 材质也要拿回环境反射（scene.environmentIntensity 可能是 0）
+                    __applyPbrEnv(m);
                 }
                 m.needsUpdate = true;
             };
@@ -7066,6 +7100,9 @@ function buildBonePane() {
                             __applyNteToon(m, { hair: /hair/i.test((m.name || '') + ' ' + ((m.userData && m.userData.__srcName) || '')) });
                         } catch (e) { /* ignore */ }
                     }
+                    // fix161: 没挂卡通钩子的标准材质（GLB / STL / PLY 等纯 PBR）单独保留环境反射，
+                    // 否则 scene.environmentIntensity=0 会让它们整体变暗、金属变黑
+                    if (!m.userData.__nteHook) __applyPbrEnv(m);
                     return m;
                 }
                 if (m.userData && m.userData.__stdRef) { cache.set(m, m.userData.__stdRef); return m.userData.__stdRef; }
@@ -7118,6 +7155,8 @@ function buildBonePane() {
                 } else if (vmt && vmt.rim > 0 && new URLSearchParams(location.search).get('rim') !== '0') {
                     __applyRimLight(std, Math.min(0.7, 0.5 * Math.min(vmt.rim, 2)));
                 }
+                // fix161: 走标准光照（未挂卡通钩子）的材质保底给材质级环境反射
+                if (!__NTE.on) __applyPbrEnv(std);
                 std.userData.__origin = {
                     color: std.color.getHex(),
                     metalness: std.metalness,
@@ -8252,7 +8291,7 @@ function buildBonePane() {
             // fix143: 直接把「滑杆是否接到材质」显示出来，避免调了半天其实没有可作用的材质
             try {
                 const s0 = __nteLightStats();
-                toonNote.textContent += ' ｜ 已连接卡通材质：' + s0.mats + ' 个' + (s0.noHook ? ('（另有 ' + s0.noHook + ' 个未连接）') : '') + (s0.toon ? '' : ' ｜ 当前为标准光照') + ' ｜ 构建 fix160';
+                toonNote.textContent += ' ｜ 已连接卡通材质：' + s0.mats + ' 个' + (s0.noHook ? ('（另有 ' + s0.noHook + ' 个未连接）') : '') + (s0.toon ? '' : ' ｜ 当前为标准光照') + ' ｜ 构建 fix161';
             } catch (e) { /* ignore */ }
             g0.appendChild(toonNote);
             g0.appendChild(btnRow([['灯光诊断', () => {
