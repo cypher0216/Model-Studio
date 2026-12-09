@@ -489,6 +489,11 @@ https://github.com/nodeca/pako/blob/main/LICENSE
                 console.warn('环境贴图生成失败（不影响使用）', e);
             }
         }
+        // fix159: 环境反射默认 0。
+        // 注意 three r166 的 Scene.environmentIntensity 默认本来就是 1（不是 undefined），
+        // 所以 __rebuildEnvironment 里那个 `typeof === 'number' ? ... : 0` 的兜底永远不会生效。
+        // 在首次构建环境贴图之前显式置 0；之后 WebGL 上下文重建时会沿用用户当前值。
+        scene.environmentIntensity = 0;
         __rebuildEnvironment();
 
         // Android WebView 切后台会回收 WebGL 上下文：
@@ -549,11 +554,11 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         scene.add(keyLight);
         scene.add(keyLight.target);
 
-        const fillLight = new THREE.DirectionalLight(0x8fb6ff, 0.6);
+        const fillLight = new THREE.DirectionalLight(0x8fb6ff, 0.0);   // fix160: 侧补光默认 0
         fillLight.position.set(-4.5, 3, 2.5);
         scene.add(fillLight);
 
-        const rimLight = new THREE.DirectionalLight(0xffd9b0, 0.8);
+        const rimLight = new THREE.DirectionalLight(0xffd9b0, 0.0);    // fix160: 轮廓光默认 0
         rimLight.position.set(-2, 2.6, -5);
         scene.add(rimLight);
 
@@ -8247,7 +8252,7 @@ function buildBonePane() {
             // fix143: 直接把「滑杆是否接到材质」显示出来，避免调了半天其实没有可作用的材质
             try {
                 const s0 = __nteLightStats();
-                toonNote.textContent += ' ｜ 已连接卡通材质：' + s0.mats + ' 个' + (s0.noHook ? ('（另有 ' + s0.noHook + ' 个未连接）') : '') + (s0.toon ? '' : ' ｜ 当前为标准光照') + ' ｜ 构建 fix158（环境光耦合已回退）';
+                toonNote.textContent += ' ｜ 已连接卡通材质：' + s0.mats + ' 个' + (s0.noHook ? ('（另有 ' + s0.noHook + ' 个未连接）') : '') + (s0.toon ? '' : ' ｜ 当前为标准光照') + ' ｜ 构建 fix160';
             } catch (e) { /* ignore */ }
             g0.appendChild(toonNote);
             g0.appendChild(btnRow([['灯光诊断', () => {
@@ -9252,9 +9257,11 @@ function buildBonePane() {
                     if (rotBtn) rotBtn.classList.remove('on');
                     hemi.intensity = 0.6;
                     keyLight.intensity = 2.2;
-                    fillLight.intensity = 0.6;
-                    rimLight.intensity = 0.8;
+                    // fix160: 重置也回到新的默认值（侧补光 / 轮廓光 = 0，环境反射 = 0）
+                    fillLight.intensity = 0.0;
+                    rimLight.intensity = 0.0;
                     ambient.intensity = 0.12;
+                    scene.environmentIntensity = 0;
                     renderer.toneMappingExposure = 1;
                     refreshNteLightUniforms();
                     grid.visible = true;
