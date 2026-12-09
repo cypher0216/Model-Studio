@@ -10,3 +10,5 @@
 
 ## About Rendering and Animation
 ### I feel like the rendering part is almost done. I just realized the flat rendering of the face (so that the nose and mouth won't protrude there), but I haven't started working on the animation part yet
+
+• v45 fixed some bugs in light and rendering
