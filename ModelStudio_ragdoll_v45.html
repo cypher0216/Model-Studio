@@ -3202,6 +3202,213 @@ function __vtfDecodeDXT5( buf, w, h ) {
 
 }
 
+/* fix163: VTF 的 DXT1 / DXT3 解码（DXT5 已有，复用下面那个通用解码器）。
+   背景：现在 $basetexture 直接把 VTF 当「压缩纹理」交给 GPU（compressedTexImage2D）。
+   一部分 Android WebView / 驱动不支持带 sRGB 的压缩内部格式，
+   上传失败后采样到的就是全黑 —— 表现为「整个模型偏暗、金属发黑」；
+   而同一套材质如果贴图是未压缩的 RGBA8888 VTF，就完全正常。
+   所以这里统一改成 CPU 解成 RGBA8，再按普通 DataTexture 上传，绕开压缩纹理支持差异。 */
+function __vtfDecodeDXT1( buf, w, h ) {
+
+	const out = new Uint8Array( w * h * 4 );
+	const bw = Math.max( 1, Math.ceil( w / 4 ) );
+	const bh = Math.max( 1, Math.ceil( h / 4 ) );
+	const pal = [ [ 0, 0, 0 ], [ 0, 0, 0 ], [ 0, 0, 0 ], [ 0, 0, 0 ] ];
+	let off = 0;
+
+	for ( let by = 0; by < bh; by ++ ) {
+
+		for ( let bx = 0; bx < bw; bx ++ ) {
+
+			if ( off + 8 > buf.length ) { off += 8; continue; }
+
+			const c0 = buf[ off ] | ( buf[ off + 1 ] << 8 );
+			const c1 = buf[ off + 2 ] | ( buf[ off + 3 ] << 8 );
+			const bits = ( buf[ off + 4 ] | ( buf[ off + 5 ] << 8 ) | ( buf[ off + 6 ] << 16 ) | ( buf[ off + 7 ] << 24 ) ) >>> 0;
+
+			const r0 = ( c0 >> 11 ) & 31, g0 = ( c0 >> 5 ) & 63, b0 = c0 & 31;
+			const r1 = ( c1 >> 11 ) & 31, g1 = ( c1 >> 5 ) & 63, b1 = c1 & 31;
+			pal[ 0 ][ 0 ] = r0 * 255 / 31; pal[ 0 ][ 1 ] = g0 * 255 / 63; pal[ 0 ][ 2 ] = b0 * 255 / 31;
+			pal[ 1 ][ 0 ] = r1 * 255 / 31; pal[ 1 ][ 1 ] = g1 * 255 / 63; pal[ 1 ][ 2 ] = b1 * 255 / 31;
+
+			if ( c0 > c1 ) {
+
+				for ( let k = 0; k < 3; k ++ ) {
+
+					pal[ 2 ][ k ] = ( 2 * pal[ 0 ][ k ] + pal[ 1 ][ k ] ) / 3;
+					pal[ 3 ][ k ] = ( pal[ 0 ][ k ] + 2 * pal[ 1 ][ k ] ) / 3;
+
+				}
+
+			} else {
+
+				for ( let k = 0; k < 3; k ++ ) pal[ 2 ][ k ] = ( pal[ 0 ][ k ] + pal[ 1 ][ k ] ) / 2;
+				pal[ 3 ][ 0 ] = 0; pal[ 3 ][ 1 ] = 0; pal[ 3 ][ 2 ] = 0;
+
+			}
+
+			for ( let i = 0; i < 16; i ++ ) {
+
+				const ci = ( bits >>> ( i * 2 ) ) & 3;
+				const gx = bx * 4 + ( i % 4 );
+				const gy = by * 4 + ( ( i / 4 ) | 0 );
+				if ( gx >= w || gy >= h ) continue;
+				const d = ( gy * w + gx ) * 4;
+				out[ d ] = pal[ ci ][ 0 ] | 0;
+				out[ d + 1 ] = pal[ ci ][ 1 ] | 0;
+				out[ d + 2 ] = pal[ ci ][ 2 ] | 0;
+				out[ d + 3 ] = ( c0 > c1 || ci !== 3 ) ? 255 : 0;
+
+			}
+
+			off += 8;
+
+		}
+
+	}
+
+	return out;
+
+}
+
+function __vtfDecodeDXT3( buf, w, h ) {
+
+	const out = new Uint8Array( w * h * 4 );
+	const bw = Math.max( 1, Math.ceil( w / 4 ) );
+	const bh = Math.max( 1, Math.ceil( h / 4 ) );
+	const pal = [ [ 0, 0, 0 ], [ 0, 0, 0 ], [ 0, 0, 0 ], [ 0, 0, 0 ] ];
+	const al = new Uint8Array( 16 );
+	let off = 0;
+
+	for ( let by = 0; by < bh; by ++ ) {
+
+		for ( let bx = 0; bx < bw; bx ++ ) {
+
+			if ( off + 16 > buf.length ) { off += 16; continue; }
+
+			for ( let i = 0; i < 8; i ++ ) {
+
+				const b = buf[ off + i ];
+				al[ i * 2 ] = ( b & 15 ) * 17;
+				al[ i * 2 + 1 ] = ( ( b >> 4 ) & 15 ) * 17;
+
+			}
+
+			const c0 = buf[ off + 8 ] | ( buf[ off + 9 ] << 8 );
+			const c1 = buf[ off + 10 ] | ( buf[ off + 11 ] << 8 );
+			const bits = ( buf[ off + 12 ] | ( buf[ off + 13 ] << 8 ) | ( buf[ off + 14 ] << 16 ) | ( buf[ off + 15 ] << 24 ) ) >>> 0;
+
+			const r0 = ( c0 >> 11 ) & 31, g0 = ( c0 >> 5 ) & 63, b0 = c0 & 31;
+			const r1 = ( c1 >> 11 ) & 31, g1 = ( c1 >> 5 ) & 63, b1 = c1 & 31;
+			pal[ 0 ][ 0 ] = r0 * 255 / 31; pal[ 0 ][ 1 ] = g0 * 255 / 63; pal[ 0 ][ 2 ] = b0 * 255 / 31;
+			pal[ 1 ][ 0 ] = r1 * 255 / 31; pal[ 1 ][ 1 ] = g1 * 255 / 63; pal[ 1 ][ 2 ] = b1 * 255 / 31;
+			for ( let k = 0; k < 3; k ++ ) {
+
+				pal[ 2 ][ k ] = ( 2 * pal[ 0 ][ k ] + pal[ 1 ][ k ] ) / 3;
+				pal[ 3 ][ k ] = ( pal[ 0 ][ k ] + 2 * pal[ 1 ][ k ] ) / 3;
+
+			}
+
+			for ( let i = 0; i < 16; i ++ ) {
+
+				const ci = ( bits >>> ( i * 2 ) ) & 3;
+				const gx = bx * 4 + ( i % 4 );
+				const gy = by * 4 + ( ( i / 4 ) | 0 );
+				if ( gx >= w || gy >= h ) continue;
+				const d = ( gy * w + gx ) * 4;
+				out[ d ] = pal[ ci ][ 0 ] | 0;
+				out[ d + 1 ] = pal[ ci ][ 1 ] | 0;
+				out[ d + 2 ] = pal[ ci ][ 2 ] | 0;
+				out[ d + 3 ] = al[ i ];
+
+			}
+
+			off += 16;
+
+		}
+
+	}
+
+	return out;
+
+}
+
+/* fix163: 统一入口 —— 读 VTF → 只取最大一级 mip → CPU 解成 RGBA8 → DataTexture。
+   一律返回「1x1 白色占位」的 DataTexture，解码完成后再替换 image 并 dispose 重建，
+   这样调用方可以像原来一样同步拿到 material.map。 */
+function __vtfLoadTexture( url, manager ) {
+
+	const tex = new THREE.DataTexture( new Uint8Array( [ 255, 255, 255, 255 ] ), 1, 1, THREE.RGBAFormat );
+	tex.flipY = false;
+	tex.generateMipmaps = true;
+	tex.minFilter = THREE.LinearMipmapLinearFilter;
+	tex.magFilter = THREE.LinearFilter;
+	tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+	if ( THREE.SRGBColorSpace !== undefined ) tex.colorSpace = THREE.SRGBColorSpace;
+	tex.needsUpdate = true;
+
+	const rawLoader = new THREE.FileLoader( manager );
+	rawLoader.setResponseType( 'arraybuffer' );
+	rawLoader.load( url, ( raw ) => {
+
+		try {
+
+			const parsed = new VTFLoader( manager ).parse( raw );
+			const mips = ( parsed && parsed.mipmaps ) || [];
+			let best = null;
+			for ( const m of mips ) {
+
+				if ( ! m || ! m.data || ! m.width || ! m.height ) continue;
+				if ( ! best || m.width * m.height > best.width * best.height ) best = m;
+
+			}
+
+			if ( ! best ) return;
+			const w = best.width, h = best.height;
+			let rgba = null;
+			if ( best.format === THREE.RGBA_S3TC_DXT5_Format ) rgba = __vtfDecodeDXT5( best.data, w, h );
+			else if ( best.format === THREE.RGBA_S3TC_DXT3_Format ) rgba = __vtfDecodeDXT3( best.data, w, h );
+			else if ( best.format === THREE.RGB_S3TC_DXT1_Format ) rgba = __vtfDecodeDXT1( best.data, w, h );
+			else if ( best.format === THREE.RGBAFormat ) rgba = new Uint8Array( best.data );
+			else if ( best.format === THREE.RGBFormat ) {
+
+				const src = best.data;
+				rgba = new Uint8Array( w * h * 4 );
+				for ( let i = 0; i < w * h; i ++ ) {
+
+					rgba[ i * 4 ] = src[ i * 3 ];
+					rgba[ i * 4 + 1 ] = src[ i * 3 + 1 ];
+					rgba[ i * 4 + 2 ] = src[ i * 3 + 2 ];
+					rgba[ i * 4 + 3 ] = 255;
+
+				}
+
+			}
+
+			if ( ! rgba ) {
+
+				console.warn( 'VTF: 未支持的贴图格式 ' + best.format + '：' + url );
+				return;
+
+			}
+
+			tex.image = { data: rgba, width: w, height: h };
+			// 1x1 → 2048x2048 直接 texSubImage2D 会报 bad dimensions，dispose 后走完整 texImage2D
+			tex.dispose();
+			tex.needsUpdate = true;
+
+		} catch ( e ) {
+
+			console.warn( 'VTF 解码失败：' + url, e && e.message );
+
+		}
+
+	}, undefined, () => { /* 贴图缺失不影响模型本体 */ } );
+
+	return tex;
+
+}
+
 // 把 Source 的 DXT5 bump 重排成标准切线空间法线图。
 // 实测本模型 an.vtf 的内容是 (R,G,B,A)=(128,128,255,255) —— 即一张「零细节」的标准法线图，
 // 说明这批资源用的是常规 RGB 编码，而不是老式 (alpha=X, green=Y)。因此直接取 RGB，
@@ -3370,7 +3577,9 @@ VMTLoader.prototype = {
 
 			case '$basetexture':
 				if ( isObj ) break;
-				material.map = vtfLoader.load( texPath( field ) );
+				// fix163: 不再把 VTF 当压缩纹理交给 GPU（DXT 在部分 WebView 上传失败 → 贴图全黑、
+				// 模型整体偏暗），统一 CPU 解成 RGBA8 后用普通 DataTexture 上传。
+				material.map = __vtfLoadTexture( texPath( field ), this.manager );
 				material.map.wrapS = RepeatWrapping;
 				material.map.wrapT = RepeatWrapping;
 				// $basetexture 是 sRGB 编码的美术贴图。若按线性直接采样，光照算完输出时
@@ -7392,16 +7601,34 @@ function buildBonePane() {
                 const wScale = __outlineWorldScale(mesh);
                 const useGroups = !!(item.useGroups && geo.groups && geo.groups.length > 1);
 
-                // 壳几何：属性 / 索引全部与原网格共享，不复制索引数组
-                const shellGeo = new THREE.BufferGeometry();
-                const attrs = geo.attributes || {};
-                Object.keys(attrs).forEach((k) => { shellGeo.setAttribute(k, attrs[k]); });
-                if (geo.index) shellGeo.setIndex(geo.index);
-                if (geo.morphAttributes) shellGeo.morphAttributes = geo.morphAttributes;
-                if (useGroups) {
-                    // materialIndex 必须用 「本数组下标」：材质数组 matList 是按 groups 顺序排的，
-                    // 若直接沿用 g.materialIndex，遇到 group 顺序与材质顺序不一致就会串材质
-                    geo.groups.forEach((g, gi) => { shellGeo.addGroup(g.start, g.count, gi); });
+                // fix165: 带表情（morph）的网格，描边壳直接「共享源几何」而不是新建一份。
+                // three 的 morph 贴图是按 geometry 对象缓存的（WebGLMorphtargets 里 morphTextures 是
+                // WeakMap<geometry, ...>），所以每新建一份几何，就会再生成一整张
+                // 「顶点数 × 表情数」的浮点贴图：这批 Source 转换模型有 11.8 万顶点、29 个 flex，
+                // 一份就是 ≈55MB，模型里 5 个网格各一份，再挂一层描边壳就当场把显存吃穿 ——
+                // 也就是「一加描边就崩溃」。共享几何后 morph 贴图 / 顶点缓冲 / VAO 全部复用，零额外显存。
+                const morphList = (geo.morphAttributes && geo.morphAttributes.position) ? geo.morphAttributes.position : null;
+                const shareGeo = !useGroups && !!morphList && morphList.length > 0;
+                let shellGeo;
+                if (shareGeo) {
+                    shellGeo = geo;
+                } else {
+                    // 壳几何：属性 / 索引全部与原网格共享，不复制索引数组
+                    shellGeo = new THREE.BufferGeometry();
+                    const attrs = geo.attributes || {};
+                    Object.keys(attrs).forEach((k) => { shellGeo.setAttribute(k, attrs[k]); });
+                    if (geo.index) shellGeo.setIndex(geo.index);
+                    // 表情数据太大时宁可不跟表情，也不再多生成一份巨型 morph 贴图
+                    if (morphList) {
+                        const vcount = (geo.attributes && geo.attributes.position) ? geo.attributes.position.count : 0;
+                        const heavy = vcount * morphList.length > 200000;
+                        if (!heavy) shellGeo.morphAttributes = geo.morphAttributes;
+                    }
+                    if (useGroups) {
+                        // materialIndex 必须用 「本数组下标」：材质数组 matList 是按 groups 顺序排的，
+                        // 若直接沿用 g.materialIndex，遇到 group 顺序与材质顺序不一致就会串材质
+                        geo.groups.forEach((g, gi) => { shellGeo.addGroup(g.start, g.count, gi); });
+                    }
                 }
 
                 const matList = [];
@@ -7438,13 +7665,17 @@ function buildBonePane() {
                     om = new THREE.SkinnedMesh(shellGeo, matArg);
                     om.bindMode = mesh.bindMode;
                     // 共享 morph 权重数组，让描边跟着表情 / 变形走
-                    if (mesh.morphTargetInfluences) om.morphTargetInfluences = mesh.morphTargetInfluences;
-                    if (mesh.morphTargetDictionary) om.morphTargetDictionary = mesh.morphTargetDictionary;
+                    // （壳几何没有 morphAttributes 时不要给 influences，否则 three 会
+                    //  按「有表情」去编译/上传，行为对不上）
+                    const shellMorph = !!(shellGeo.morphAttributes && shellGeo.morphAttributes.position);
+                    if (shellMorph && mesh.morphTargetInfluences) om.morphTargetInfluences = mesh.morphTargetInfluences;
+                    if (shellMorph && mesh.morphTargetDictionary) om.morphTargetDictionary = mesh.morphTargetDictionary;
                     om.bind(mesh.skeleton, mesh.bindMatrix);
                 } else {
                     om = new THREE.Mesh(shellGeo, matArg);
-                    if (mesh.morphTargetInfluences) om.morphTargetInfluences = mesh.morphTargetInfluences;
-                    if (mesh.morphTargetDictionary) om.morphTargetDictionary = mesh.morphTargetDictionary;
+                    const shellMorph2 = !!(shellGeo.morphAttributes && shellGeo.morphAttributes.position);
+                    if (shellMorph2 && mesh.morphTargetInfluences) om.morphTargetInfluences = mesh.morphTargetInfluences;
+                    if (shellMorph2 && mesh.morphTargetDictionary) om.morphTargetDictionary = mesh.morphTargetDictionary;
                 }
                 om.name = (mesh.name || 'mesh') + '_outline';
                 om.userData.__outline = true;
@@ -8291,7 +8522,7 @@ function buildBonePane() {
             // fix143: 直接把「滑杆是否接到材质」显示出来，避免调了半天其实没有可作用的材质
             try {
                 const s0 = __nteLightStats();
-                toonNote.textContent += ' ｜ 已连接卡通材质：' + s0.mats + ' 个' + (s0.noHook ? ('（另有 ' + s0.noHook + ' 个未连接）') : '') + (s0.toon ? '' : ' ｜ 当前为标准光照') + ' ｜ 构建 fix161';
+                toonNote.textContent += ' ｜ 已连接卡通材质：' + s0.mats + ' 个' + (s0.noHook ? ('（另有 ' + s0.noHook + ' 个未连接）') : '') + (s0.toon ? '' : ' ｜ 当前为标准光照') + ' ｜ 构建 fix165';
             } catch (e) { /* ignore */ }
             g0.appendChild(toonNote);
             g0.appendChild(btnRow([['灯光诊断', () => {
