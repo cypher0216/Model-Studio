@@ -7491,6 +7491,59 @@ function buildBonePane() {
             });
         }
 
+        /* fix166: 源材质不透明度 → 描边壳同步。
+           以前把某个材质的不透明度拖到0，材质本身看不见了，描边壳还在一层层画着轮廓。
+           这里统一用一个算法：
+             描边可见透明度 = 模型自带 edge alpha × 源材质 opacity
+           只要结果 <= 0.02 就把壳隐藏掉；介于 0.02~1 之间则跟着一起变淡。 */
+        function __outlineSrcAlpha(mat) {
+            if (!mat) return 1;
+            let a = 1;
+            if (mat.visible === false) return 0;
+            if (typeof mat.opacity === 'number') a = mat.opacity;
+            // 完全不透明的材质不受 transparent 影响
+            if (mat.transparent === true && a >= 0.999) a = 1;
+            return Math.max(0, Math.min(1, a));
+        }
+        function __outlineSlotAlpha(slot, mat) {
+            const base = (slot && slot.edge && typeof slot.edge.alpha === 'number') ? slot.edge.alpha : 1;
+            return base * __outlineSrcAlpha(mat);
+        }
+        // target 为空 = 全部重算；否则只刷这个源材质对应的壳
+        function syncOutlineForMaterial(target) {
+            if (!outlineState || !outlineState.meshes || !outlineState.meshes.length) return 0;
+            let touched = 0;
+            outlineState.meshes.forEach((om) => {
+                const src = (om.userData && om.userData.__src) || null;
+                const srcMats = src ? (Array.isArray(src.material) ? src.material : [src.material]) : [];
+                __outlineMatList(om).forEach((sm) => {
+                    if (!sm) return;
+                    const slot = (sm.userData && sm.userData.__slot) || null;
+                    let mat = slot ? (slot.srcMat || null) : null;
+                    if (target) {
+                        // 退化匹配：srcMat 拿不到（或不是同一个对象）时，
+                        // 只要这个壳的源网格材质表里有目标材质，就认为这一段跟它有关
+                        if (mat !== target) {
+                            if (srcMats.indexOf(target) < 0) return;
+                            mat = target;
+                        }
+                    }
+                    const a = __outlineSlotAlpha(slot, mat);
+                    const wantVisible = (a > 0.02) && !(outlineState.useModelEdge && slot && slot.skipEdge);
+                    if (sm.visible !== wantVisible) sm.visible = wantVisible;
+                    if (sm.transparent !== true) { sm.transparent = true; sm.needsUpdate = true; }
+                    const op = Math.max(0.02, Math.min(1, a));
+                    if (Math.abs((typeof sm.opacity === 'number' ? sm.opacity : 1) - op) > 0.0005) sm.opacity = op;
+                    touched++;
+                });
+                // 整个壳都被隐藏时直接把节点也关掉，省掉一次渲染调用
+                const list = __outlineMatList(om);
+                let any = false;
+                for (let i = 0; i < list.length; i++) { if (list[i] && list[i].visible) { any = true; break; } }
+                if (om.visible !== any) om.visible = any;
+            });
+            return touched;
+        }
         function clearOutline() {
             outlineState.meshes.forEach((om) => {
                 if (!om) return;
@@ -7516,7 +7569,14 @@ function buildBonePane() {
         function __outlineMaterial(color, widthU) {
             const mat = new THREE.MeshBasicMaterial({
                 color: new THREE.Color(color || outlineState.color),
-                side: THREE.BackSide
+                side: THREE.BackSide,
+                // fix167: 壳一律进透明通道：透明物体按 renderOrder 排序，
+                // 这样壳（renderOrder 2）一定排在模型（0）之后画，
+                // 壳内部的那些背向面会被模型自己的深度挡掉，只剩轮廓；
+                // 以前 renderOrder = -1 时，一旦模型材质变透明（不透明度<1），
+                // 模型就不再能盖住壳的内侧面，整个壳就显成一个纯色块。
+                transparent: true,
+                opacity: 1
             });
             mat.userData.__outlineMat = true;
             mat.userData.__uW = widthU;
@@ -7571,7 +7631,8 @@ function buildBonePane() {
                         jobs.push({
                             edge: (info && !info.skip) ? info : null,
                             groups: [g],
-                            skipEdge: !!(info && info.skip)
+                            skipEdge: !!(info && info.skip),
+                            srcMat: mat || null      // fix166: 记住这一段用的是哪个源材质
                         });
                     });
                 } else {
@@ -7579,7 +7640,8 @@ function buildBonePane() {
                     jobs.push({
                         edge: (info && !info.skip) ? info : null,
                         groups: null,
-                        skipEdge: !!(info && info.skip)
+                        skipEdge: !!(info && info.skip),
+                        srcMat: mats[0] || null  // fix166: 记住源材质
                     });
                 }
                 // 一个网格只建 1 个壳：每个材质段做成「材质数组」的一项，
@@ -7634,7 +7696,8 @@ function buildBonePane() {
                 const matList = [];
                 slots.forEach((slot, i) => {
                     const edge = slot.edge;
-                    const alpha = (edge && typeof edge.alpha === 'number') ? edge.alpha : 1;
+                    // fix166: 初始透明度也要乘上源材质不透明度，否则建壳时就埋下“材质隐身、描边还在”的坑
+                    const alpha = __outlineSlotAlpha(slot, slot.srcMat);
                     const useEdgeCol = !!(edge && edge.color && outlineState.useModelEdgeColor);
                     const col = useEdgeCol ? edge.color : outlineState.color;
                     let localW;
@@ -7648,10 +7711,8 @@ function buildBonePane() {
                     m.userData.__edge = edge;
                     m.userData.__slot = slot;
                     m.userData.__useGlobalColor = !useEdgeCol;
-                    if (alpha < 0.999) {
-                        m.transparent = true;
-                        m.opacity = Math.max(0.02, Math.min(1, alpha));
-                    }
+                    m.transparent = true;   // fix167: 壳统一走透明通道（排序需要）
+                    m.opacity = Math.max(0.02, Math.min(1, alpha));
                     // 模型声明不画 / 描边色透明的段：材质保留但本段不渲染
                     m.visible = (alpha > 0.02) && !(outlineState.useModelEdge && slot.skipEdge);
                     outlineState.shellMats.push(m);
@@ -7685,7 +7746,7 @@ function buildBonePane() {
                 om.castShadow = false;
                 om.receiveShadow = false;
                 om.frustumCulled = false;
-                om.renderOrder = -1;
+                om.renderOrder = 2;   // fix167: 排在模型后面画（靠模型深度遮掉壳内侧面）
                 // 作为原网格的子节点：世界变换直接继承
                 mesh.add(om);
                 outlineState.meshes.push(om);
@@ -7734,6 +7795,9 @@ function buildBonePane() {
                     // 建完把宽度 / 颜色按当前设置同步一次
                     refreshOutlineWidths();
                     refreshOutlineColors();
+                    // fix167: 再把「材质不透明度 → 描边可见性」同步一次，
+                    // 保证建壳前就已经调成透明的材质不会留下壳
+                    try { syncOutlineForMaterial(); } catch (e) { /* ignore */ }
                     __olMaskOff();
                 }
             };
@@ -7792,7 +7856,7 @@ function buildBonePane() {
                 if (!om) return;
                 __outlineMatList(om).forEach((m) => {
                     const slot = m.userData && m.userData.__slot;
-                    const alpha = (slot && slot.edge && typeof slot.edge.alpha === 'number') ? slot.edge.alpha : 1;
+                    const alpha = __outlineSlotAlpha(slot, slot && slot.srcMat);
                     m.visible = (alpha > 0.02) && !(outlineState.useModelEdge && slot && slot.skipEdge);
                 });
             });
@@ -8522,7 +8586,7 @@ function buildBonePane() {
             // fix143: 直接把「滑杆是否接到材质」显示出来，避免调了半天其实没有可作用的材质
             try {
                 const s0 = __nteLightStats();
-                toonNote.textContent += ' ｜ 已连接卡通材质：' + s0.mats + ' 个' + (s0.noHook ? ('（另有 ' + s0.noHook + ' 个未连接）') : '') + (s0.toon ? '' : ' ｜ 当前为标准光照') + ' ｜ 构建 fix165';
+                toonNote.textContent += ' ｜ 已连接卡通材质：' + s0.mats + ' 个' + (s0.noHook ? ('（另有 ' + s0.noHook + ' 个未连接）') : '') + (s0.toon ? '' : ' ｜ 当前为标准光照') + ' ｜ 构建 fix167';
             } catch (e) { /* ignore */ }
             g0.appendChild(toonNote);
             g0.appendChild(btnRow([['灯光诊断', () => {
@@ -8795,6 +8859,13 @@ function buildBonePane() {
                 m.opacity = v;
                 m.transparent = v < 1;
                 m.needsUpdate = true;
+                // fix166/167: 材质变透明/隐形时，它自己的描边壳也要跟着退场
+                try {
+                    const n = syncOutlineForMaterial(m);
+                    if (outlineState.on && outlineState.meshes.length) {
+                        toast('不透明度 ' + Math.round(v * 100) + '% · 同步描边 ' + n + ' 段');
+                    }
+                } catch (e) { /* ignore */ }
             }));
             g.appendChild(slider('自发光强度', 0, 4, 0.05, m.emissiveIntensity, (v) => { m.emissiveIntensity = v; }));
             pane.appendChild(g);
@@ -8927,6 +8998,8 @@ function buildBonePane() {
             if ('emissiveMap' in o) m.emissiveMap = o.emissiveMap || null;
             if (m.userData) delete m.userData.__emissiveBeforeFollow;
             m.needsUpdate = true;
+            // fix166: 还原不透明度后，描边壳也要恢复
+try { syncOutlineForMaterial(m); } catch (e) { /* ignore */ }
         }
 
         /* ---------- 自发光：按材质自身贴图发光 ----------
