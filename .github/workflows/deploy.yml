@@ -24,11 +24,12 @@ jobs:
       - name: Prepare static site
         run: |
           mkdir -p _site
-          # 让 v44 成为站点首页
-          cp ModelStudio_ragdoll_v44.html _site/index.html
-          # 同时保留原始文件名，方便单独访问 / 对比 v43
-          cp ModelStudio_ragdoll_v44.html _site/ModelStudio_ragdoll_v44.html
+          # 让 v46 成为站点首页
+          cp ModelStudio_ragdoll_v46.html _site/index.html
+          # 同时保留原始文件名，方便单独访问 / 对比其它版本
           cp ModelStudio_ragdoll_v43.html _site/ModelStudio_ragdoll_v43.html
+          cp ModelStudio_ragdoll_v44.html _site/ModelStudio_ragdoll_v44.html
+          cp ModelStudio_ragdoll_v45.html _site/ModelStudio_ragdoll_v45.html
           # 关闭 Jekyll 处理，避免以下划线开头的文件被忽略
           touch _site/.nojekyll
           ls -lh _site
